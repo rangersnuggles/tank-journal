@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import ThemeToggle from "./ThemeToggle";
@@ -9,6 +9,7 @@ import JournalViewToggle from "./JournalViewToggle";
 import SpeciesInput from "./SpeciesInput";
 import posthog from "posthog-js";
 import { localDateStr, localTimeStr } from "@/lib/dates";
+import { CHANGE_TYPES, REMOVE_CHANGE_TYPES, nameKey, findInhabitant, inhabitantSinceDates } from "@/lib/inhabitants";
 import RemindersCard, { ReminderResetHint } from "./RemindersCard";
 
 // Charts pull in recharts; load them only when the Trends view is opened.
@@ -46,8 +47,6 @@ const PARAMS = [
 // Rendered for entry types this version doesn't know (e.g. written by a newer client).
 const UNKNOWN_ENTRY_TYPE = { label: "Entry", color: "#64748b", icon: "•" };
 
-const CHANGE_TYPES        = ["Added","Removed","Trimmed","Died","Moved","Fertilized"];
-const REMOVE_CHANGE_TYPES = ["Removed","Died","Moved"];
 const OUTCOMES            = ["","Recovered — returned to display","Still in treatment","Died","Other"];
 
 // ─── Shared styles ────────────────────────────────────────────────────────────
@@ -69,22 +68,6 @@ function sortEntries(list) {
     (b.created_at || "").localeCompare(a.created_at || "") ||
     (b.id ?? 0) - (a.id ?? 0)
   );
-}
-
-// Inhabitant matching for auto-sync: a shared catalog species wins; otherwise a
-// trimmed, case-insensitive name match, also treating a trailing "s" as the same
-// name ("Amano shrimp" / "Amano shrimps"). Rows linked to a *different* species
-// never match by name.
-const nameKey = (s) => String(s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
-function findInhabitant(list, name, speciesId) {
-  if (speciesId) {
-    const bySpecies = list.find(i => i.species_id === speciesId);
-    if (bySpecies) return bySpecies;
-  }
-  const key = nameKey(name);
-  const candidates = list.filter(i => !(speciesId && i.species_id && i.species_id !== speciesId));
-  return candidates.find(i => nameKey(i.name) === key)
-      ?? candidates.find(i => { const k = nameKey(i.name); return k + "s" === key || key + "s" === k; });
 }
 
 function fmtDate(str) {
@@ -387,11 +370,11 @@ function EntryCard({ entry, onDelete, onEdit, readOnly, inhabitants }) {
 
 // ─── Inhabitant sidebar ───────────────────────────────────────────────────────
 
-function InhabitantRow({ inh, onEdit, onDelete, readOnly }) {
+function InhabitantRow({ inh, sinceDate, onEdit, onDelete, readOnly }) {
   const [expanded, setExpanded] = useState(false);
   const [confirmDel, setConfirmDel] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const since = new Date(inh.date_added + "T12:00:00").toLocaleDateString("en-US", { month: "short", year: "numeric" });
+  const since = new Date((sinceDate || inh.date_added) + "T12:00:00").toLocaleDateString("en-US", { month: "short", year: "numeric" });
 
   if (readOnly) {
     return (
@@ -844,6 +827,8 @@ export default function TankJournal({ tankId, tank, readOnly = false, initialEnt
   };
 
   const filtered   = filterType === "all" ? entries : entries.filter(e => e.type === filterType);
+  // "Since" dates replayed from the journal by entry date, so backdated entries land correctly.
+  const sinceDates = useMemo(() => inhabitantSinceDates(inhabitants, entries), [inhabitants, entries]);
   const totalCount = inhabitants.reduce((s, i) => s + (i.count ?? 1), 0);
   const medOpen    = entries.filter(e => e.type === "medical" && e.data?.outcome === "Still in treatment");
 
@@ -1068,7 +1053,7 @@ export default function TankJournal({ tankId, tank, readOnly = false, initialEnt
             )}
 
             {inhabitants.map(inh => (
-              <InhabitantRow key={inh.id} inh={inh} readOnly={readOnly}
+              <InhabitantRow key={inh.id} inh={inh} sinceDate={sinceDates.get(inh.id)} readOnly={readOnly}
                 onEdit={i => { setEditingInh(i); setShowAddInh(false); }}
                 onDelete={deleteInhabitant}
               />
